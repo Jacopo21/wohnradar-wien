@@ -72,7 +72,7 @@ def main():
 
     ts = pd.to_datetime(u.published_at, utc=True, format="ISO8601").dt.tz_convert(VIENNA)
     u["day"] = ts.dt.strftime("%Y-%m-%d")
-    u["dow"] = ts.dt.dayofweek
+    u["dow"] = ts.dt.day_of_week
     u["hour"] = ts.dt.hour
 
     def vday(col):

@@ -27,7 +27,7 @@ LEGAL_FORMS = re.compile(r"\b(gmbh|ges\.?m\.?b\.?h\.?|kg|og|ag|e\.?u\.?|co|immob
 
 
 def norm_seller(name):
-    if not name:
+    if not isinstance(name, str) or not name:   # None or NaN (pandas 3)
         return None
     s = re.sub(r"\s+", " ", LEGAL_FORMS.sub(" ", name.lower())).strip()
     return s or None

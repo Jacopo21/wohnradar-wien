@@ -123,7 +123,7 @@ def iter_derstandard(tenure: str, max_pages: int | None, status: dict):
         n_pages = 0
         for attempt in range(3):  # WAF challenge is intermittent: back off and retry the district
             try:
-                for res in ds.iter_search(district, tenure):
+                for res in ds.iter_search(district, tenure, delay=1.5):  # slower: datacenter IPs get 403 when too fast
                     for e in res["entries"]:
                         yield from_derstandard(e, tenure)
                     for g in res["groups"]:
@@ -135,8 +135,8 @@ def iter_derstandard(tenure: str, max_pages: int | None, status: dict):
                         break
                 break
             except RuntimeError as exc:
-                print(f"[WARN] derstandard district {district} {tenure}: {exc}; retry in 30s")
-                time.sleep(30)
+                print(f"[WARN] derstandard district {district} {tenure}: {exc}; retry in 90s")
+                time.sleep(90)
         else:
             print(f"[ABORT] derstandard district {district} {tenure} gave up after 3 attempts")
             status["ok"] = False
