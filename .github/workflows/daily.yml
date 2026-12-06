@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install curl_cffi pandas
+      - run: pip install -r requirements.txt
 
       # state = slim SQLite (ads, price history, runs) kept as a release asset: no git history bloat
       - name: Restore state
