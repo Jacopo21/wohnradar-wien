@@ -77,6 +77,8 @@
     <div class="grp"><label class="t" for="f-min">Size m²</label><input id="f-min" type="number" min="0" placeholder="min"> – <input id="f-max" type="number" min="0" placeholder="max"></div>
     <div class="grp"><label class="t" for="f-seller">Seller</label>
       <select id="f-seller"><option value="all">All</option><option value="0">Private</option><option value="1">Company</option></select></div>
+    <div class="grp"><label class="t" for="f-status">Status</label>
+      <select id="f-status"><option value="live">Available</option><option value="gone">No longer available</option><option value="all">All</option></select></div>
     <div class="grp"><label class="t" for="f-metric">Price as</label>
       <select id="f-metric"><option value="m2">€ per m²</option><option value="abs">Total (€ / € per month)</option></select></div>
     <div id="count"></div>
@@ -84,7 +86,7 @@
 
   <h2>Map</h2>
   <p class="note">Every unique flat (willhaben and derstandard merged, duplicates removed). Click a dot for details.</p>
-  <div class="legend"><span><i class="dot" style="background:var(--buy)"></i>Buy</span><span><i class="dot" style="background:var(--rent)"></i>Rent</span><span id="approxNote"></span></div>
+  <div class="legend"><span><i class="dot" style="background:var(--buy)"></i>Buy</span><span><i class="dot" style="background:var(--rent)"></i>Rent</span><span><i class="dot" style="border:1.5px solid var(--text-2)"></i>Hollow = no longer available</span><span id="approxNote"></span></div>
   <div id="map"></div>
 
   <h2>Price range by district</h2>
@@ -102,6 +104,10 @@
   <p class="note" id="timeNote"></p>
   <div class="grid3" id="timing"></div>
 
+  <h2>Daily tracking</h2>
+  <p class="note" id="trackNote"></p>
+  <div class="grid3" id="tracking"></div>
+
   <h2>Who publishes?</h2>
   <div class="grid2" id="sellers"></div>
 
@@ -117,12 +123,12 @@ const NS = "http://www.w3.org/2000/svg";
 const nf0 = new Intl.NumberFormat("de-AT", { maximumFractionDigits: 0 }), nf1 = new Intl.NumberFormat("de-AT", { maximumFractionDigits: 1 });
 const fmt = (n) => nf0.format(n);
 const fmt1 = { format: (n) => nf1.format(n) };
-const C = { buy: 0, lat: 1, lon: 2, price: 3, area: 4, rooms: 5, district: 6, day: 7, dow: 8, hour: 9, company: 10, seller: 11, ref: 12, approx: 13 };
+const C = { buy: 0, lat: 1, lon: 2, price: 3, area: 4, rooms: 5, district: 6, day: 7, dow: 8, hour: 9, company: 10, seller: 11, ref: 12, approx: 13, gone: 14, first: 15, goneAt: 16 };
 const COLOR = ["var(--rent)", "var(--buy)"];          // index = buy flag
 const NAME = ["Rent", "Buy"];
 const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 let D, ROWS, map, layer;
-const S = { tenure: [true, true], rooms: new Set(), min: null, max: null, seller: "all", metric: "m2" };
+const S = { tenure: [true, true], rooms: new Set(), min: null, max: null, seller: "all", metric: "m2", status: "live" };
 
 // ---------- helpers ----------
 function el(tag, attrs = {}, text) {
@@ -181,9 +187,10 @@ function svgIn(c, w, hgt) {
 }
 
 // ---------- filtering ----------
-function filtered(ignoreRoomSize = false) {
+function filtered(ignoreRoomSize = false, ignoreStatus = false) {
   return ROWS.filter((r) => {
     if (!S.tenure[r[C.buy]]) return false;
+    if (!ignoreStatus && S.status !== "all" && r[C.gone] !== (S.status === "gone" ? 1 : 0)) return false;
     if (S.seller !== "all" && r[C.company] !== +S.seller) return false;
     if (!ignoreRoomSize) {
       if (S.rooms.size && !S.rooms.has(roomBucket(r[C.rooms]))) return false;
@@ -210,8 +217,12 @@ function popup(r) {
   line(`${fmt1.format(r[C.area])} m² · ${r[C.rooms] ?? "?"} rooms · € ${fmt(r[C.price] / r[C.area])}/m²`);
   line(`${r[C.district]}. ${D.districts[r[C.district] - 1]}`);
   line(`${r[C.company] ? (D.sellers[r[C.seller]] || "Company") : "Private"} · published ${r[C.day]}`);
+  if (r[C.gone]) {
+    const days = Math.round((new Date(r[C.goneAt]) - new Date(r[C.first])) / 864e5);
+    line(`No longer available since ${r[C.goneAt]} (seen online ${days} day${days === 1 ? "" : "s"} or more)`, true);
+  } else line(`Available · first seen ${r[C.first]}`);
   if (r[C.approx]) line("Location approximate (district level)");
-  const ref = r[C.ref], a = h("a", { target: "_blank", rel: "noopener" }, "Open listing");
+  const ref = r[C.ref], a = h("a", { target: "_blank", rel: "noopener" }, r[C.gone] ? "Open listing (may already be removed)" : "Open listing");
   a.href = (ref[0] === "w" ? "https://www.willhaben.at/iad/object?adId=" : "https://immobilien.derstandard.at/detail/") + ref.slice(1);
   box.appendChild(a);
   return box;
@@ -224,7 +235,9 @@ function drawMap(rows) {
     for (const buy of [1, 0]) {                 // rent on top: it is the smaller set
       const col = css(buy ? "--buy" : "--rent");
       for (const r of rows) if (r[C.buy] === buy)
-        L.circleMarker([r[C.lat], r[C.lon]], { radius: 3.2, stroke: false, fillColor: col, fillOpacity: 0.55 })
+        L.circleMarker([r[C.lat], r[C.lon]], r[C.gone]
+          ? { radius: 3.6, color: col, weight: 1.5, fill: false, opacity: 0.9 }
+          : { radius: 3.2, stroke: false, fillColor: col, fillOpacity: 0.55 })
           .bindPopup(() => popup(r)).addTo(layer);
     }
   }, 120);
@@ -379,6 +392,29 @@ function timing(rows) {
   $("timeNote").textContent = `Dates are the latest publish/renewal date of each live ad. Sites renew ads, so ${fmt(ROWS.length - old)} of ${fmt(ROWS.length)} flats show a date in the last 30 days: this reveals weekday and hour rhythm, not yearly seasonality. Re-run the fetch regularly (first-seen dates are stored) to build a real seasonal history.`;
 }
 
+// ---------- daily tracking (seasonality) ----------
+function tracking() {
+  const host = $("tracking"); host.replaceChildren();
+  const days = D.run_days, all = filtered(false, true);
+  if (days.length < 2) {
+    $("trackNote").textContent = `Tracking started ${days[0] || "today"}. The flats are fetched once a day; new, disappeared and online counts appear here from the second day on and build up into seasonal patterns over the months.`;
+    return;
+  }
+  const every = Math.ceil(days.length / 8);
+  for (const buy of [0, 1]) {
+    if (!S.tenure[buy]) continue;
+    const m = all.filter((r) => r[C.buy] === buy), cnt = (f) => days.map((d) => m.filter((r) => f(r, d)).length);
+    const lab = days.map((d) => d.slice(5));
+    bars(host, `${NAME[buy]} · new flats per day`, lab, cnt((r, d) => r[C.first] === d && d !== days[0]), buy, every);
+    bars(host, `${NAME[buy]} · flats disappeared per day`, lab, cnt((r, d) => r[C.goneAt] === d), buy, every);
+    bars(host, `${NAME[buy]} · flats online`, lab, cnt((r, d) => r[C.first] <= d && (!r[C.goneAt] || r[C.goneAt] > d)), buy, every);
+  }
+  const life = all.filter((r) => r[C.gone]).map((r) => (new Date(r[C.goneAt]) - new Date(r[C.first])) / 864e5).sort((a, b) => a - b);
+  $("trackNote").textContent = `${days.length} daily runs since ${days[0]} (the first run is the baseline, so it counts no new flats). ` +
+    (life.length >= 10 ? `${fmt(life.length)} flats have disappeared so far; median time online ${fmt(q(life, .5))} days (a lower bound: ads were already online before tracking). ` : "") +
+    "The charts follow the filters above, except Status.";
+}
+
 // ---------- sellers ----------
 function sellers(rows) {
   const host = $("sellers"); host.replaceChildren();
@@ -433,6 +469,7 @@ function render() {
   const ht = $("heats"); ht.replaceChildren();
   for (const b of [0, 1]) if (S.tenure[b]) heat(ht, base, b);
   timing(rows);
+  tracking();
   sellers(rows);
 }
 
@@ -450,6 +487,7 @@ function bindFilters() {
   $("f-min").oninput = (e) => { S.min = e.target.value === "" ? null : +e.target.value; rerender(); };
   $("f-max").oninput = (e) => { S.max = e.target.value === "" ? null : +e.target.value; rerender(); };
   $("f-seller").onchange = (e) => { S.seller = e.target.value; rerender(); };
+  $("f-status").onchange = (e) => { S.status = e.target.value; rerender(); };
   $("f-metric").onchange = (e) => { S.metric = e.target.value; rerender(); };
 }
 
@@ -459,6 +497,9 @@ fetch("data.json").then((r) => r.json()).then((d) => {
   $("sub").textContent = `${fmt(ROWS.length)} unique flats in Vienna from willhaben.at and immobilien.derstandard.at · data of ${d.generated}`;
   $("approxNote").textContent = `${fmt(ap)} flats without exact coordinates are placed near their district centre.`;
   $("foot").textContent = "Source: public listing pages of willhaben.at and immobilien.derstandard.at, fetched on the date above. The same flat on both sites (same area, rooms, price, postcode and seller or title) is counted once. Prices are as advertised (rent = monthly gross as shown by the site), not transaction prices. Outliers (area under 12 m² or over 600 m², implausible €/m²) are removed.";
+  const g = ROWS.filter((r) => r[C.gone]).length;
+  $("f-status").options[0].text = `Available (${fmt(ROWS.length - g)})`;
+  $("f-status").options[1].text = `No longer available (${fmt(g)})`;
   initMap(); bindFilters(); render();
 }).catch((e) => { $("sub").textContent = "Could not load data.json: " + e; });
 </script>

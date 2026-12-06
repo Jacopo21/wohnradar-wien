@@ -7,7 +7,8 @@ python export_site.py    # -> docs/data.json
 python -m http.server -d docs   # preview at http://localhost:8000
 ```
 
-Live: https://jacopo21.github.io/wohnradar-wien/ (GitHub Pages from `/docs`).
+Live: https://jacopo21.github.io/wohnradar-wien/ - rebuilt daily by `.github/workflows/daily.yml`.
+State (slim SQLite) lives in the `state` release asset; `docs/data.json` is generated, not committed.
 (`immo.sqlite` is git-ignored; only `docs/data.json` is published.)
 
 - `clients/` were generated with [reverse-api-engineer](https://github.com/kalil0321/reverse-api-engineer)

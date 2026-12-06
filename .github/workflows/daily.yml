@@ -1,0 +1,60 @@
+name: daily-fetch
+
+on:
+  schedule:
+    - cron: "17 4 * * *"      # every day, 05:17 / 06:17 Vienna time
+  workflow_dispatch:
+
+permissions:
+  contents: write              # upload the state release asset
+  pages: write
+  id-token: write
+
+concurrency:
+  group: daily-fetch
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STORE_RAW: "0"           # keep the state DB small
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install curl_cffi pandas
+
+      # state = slim SQLite (ads, price history, runs) kept as a release asset: no git history bloat
+      - name: Restore state
+        run: |
+          gh release download state -p state.sqlite.gz --clobber
+          gunzip -f state.sqlite.gz
+          mv state.sqlite immo.sqlite
+
+      - name: Fetch willhaben + derstandard
+        run: python fetch.py      # exits non-zero if every partition failed (e.g. blocked)
+
+      - name: Save state
+        run: |
+          gzip -9 -c immo.sqlite > state.sqlite.gz
+          gh release upload state state.sqlite.gz --clobber
+
+      - name: Deduplicate and export site data
+        run: |
+          python dedupe.py
+          python export_site.py
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -118,11 +118,21 @@ def build(conn: sqlite3.Connection) -> pd.DataFrame:
     # canonical rows: one flat may be listed k times on the busiest site (twin units / relists), so keep
     # that site's k best rows (prefer willhaben: has coordinates), drop the other site's copies.
     df["completeness"] = df[["street", "lat", "seller_name", "rooms", "published_at"]].notna().sum(axis=1)
-    per_src = df.groupby(["cluster_id", "source"]).size().rename("n").reset_index()
+
+    # a flat is available while any of its ads is; its life spans all ads of the cluster (relists included)
+    df["is_active"] = df.gone_at.isna().astype(int)
+    g = df.groupby("cluster_id")
+    df["cluster_active"] = g.is_active.transform("max")
+    df["cluster_first_seen"] = g.first_seen_at.transform("min")
+    df["cluster_gone_at"] = df.gone_at.where(df.cluster_active == 0).groupby(df.cluster_id).transform("max")
+
+    # canonical rows come from live ads when the flat is live, else from the gone ones
+    cand = df[df.is_active == df.cluster_active]
+    per_src = cand.groupby(["cluster_id", "source"]).size().rename("n").reset_index()
     per_src["pref"] = (per_src.source == "willhaben").astype(int)
     keep_src = per_src.sort_values(["n", "pref"], ascending=False).drop_duplicates("cluster_id")
     keep_src = dict(zip(keep_src.cluster_id, keep_src.source))
-    df["_keep"] = df.cluster_id.map(keep_src) == df.source
+    df["_keep"] = (df.cluster_id.map(keep_src) == df.source) & (df.is_active == df.cluster_active)
     df["is_canonical"] = df._keep.astype(int)
     return df.drop(columns=["seller_n", "title_n", "_keep"])
 
@@ -141,7 +151,8 @@ def report(df: pd.DataFrame, conn: sqlite3.Connection):
     kinds["kind"] = kinds.srcs.map({1: "same_source (relist/twin unit)"}).fillna("cross_source")
     print(kinds.groupby(["tenure", "kind"]).agg(clusters=("n", "size"), ads=("n", "sum")).to_string())
     n_unique = int(ok.is_canonical.sum())
-    print(f"ads {len(ok)} -> unique flats {n_unique} (removed {len(ok) - n_unique} duplicates)")
+    print(f"ads {len(ok)} -> unique flats {n_unique} (removed {len(ok) - n_unique} duplicates); "
+          f"{int(((ok.is_canonical == 1) & (ok.cluster_active == 0)).sum())} of them no longer available")
 
     cross = ok[ok.cluster_sources > 1]
     if len(cross):
@@ -161,7 +172,7 @@ def report(df: pd.DataFrame, conn: sqlite3.Connection):
                   f"p5 {ratio.quantile(.05):.3f}, p95 {ratio.quantile(.95):.3f} (n={len(piv)})")
 
     print("\n=== MEDIAN €/m² BY TENURE (unique, non-outlier flats) ===")
-    uniq = ok[ok.is_canonical == 1]
+    uniq = ok[(ok.is_canonical == 1) & (ok.cluster_active == 1)]
     print(uniq.groupby(["tenure", "seller_type"]).agg(
         n=("source_id", "size"), median_eur_m2=("eur_per_m2", "median"),
         median_area=("area_m2", "median")).round(1).to_string())

@@ -5,7 +5,9 @@ Usage: python fetch.py [--source willhaben|derstandard|all] [--tenure rent|buy|a
 """
 import argparse
 import json
+import os
 import sqlite3
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +24,7 @@ CREATE TABLE IF NOT EXISTS ads (
     postcode TEXT, district TEXT, street TEXT, lat REAL, lon REAL,
     seller_type TEXT, seller_name TEXT, published_at TEXT, url TEXT,
     group_id TEXT, raw_json TEXT,
-    first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, gone_at TEXT,
     PRIMARY KEY (source, source_id, tenure)
 );
 CREATE TABLE IF NOT EXISTS ad_prices (
@@ -30,7 +32,43 @@ CREATE TABLE IF NOT EXISTS ad_prices (
     price_eur REAL, seen_at TEXT NOT NULL,
     PRIMARY KEY (source, source_id, tenure, price_eur)
 );
+CREATE TABLE IF NOT EXISTS runs (
+    run_ts TEXT NOT NULL, source TEXT NOT NULL, tenure TEXT NOT NULL,
+    n_seen INTEGER NOT NULL, complete INTEGER NOT NULL,
+    PRIMARY KEY (run_ts, source, tenure)
+);
 """
+
+
+def migrate(conn: sqlite3.Connection):
+    """Upgrade a DB created before gone-tracking: add gone_at, backfill one complete run per partition."""
+    if "gone_at" not in {r[1] for r in conn.execute("PRAGMA table_info(ads)")}:
+        conn.execute("ALTER TABLE ads ADD COLUMN gone_at TEXT")
+    if not conn.execute("SELECT 1 FROM runs LIMIT 1").fetchone():
+        conn.execute("""INSERT INTO runs SELECT MAX(last_seen_at), source, tenure, COUNT(*), 1
+                        FROM ads GROUP BY source, tenure""")
+    conn.commit()
+
+
+def record_run(conn: sqlite3.Connection, source: str, tenure: str, ts: str, n_seen: int, ok: bool) -> bool:
+    """Store the run; if it looks complete, mark ads not seen in it as gone. Returns completeness.
+
+    Complete = no aborted pages and at least 90% of the previous complete run's ads. A partial or
+    blocked run must never mark ads gone. Project (group) children are skipped: the search page only
+    returns some of them, so their absence proves nothing.
+    """
+    prev = conn.execute("SELECT n_seen FROM runs WHERE source=? AND tenure=? AND complete=1 "
+                        "ORDER BY run_ts DESC LIMIT 1", (source, tenure)).fetchone()
+    complete = bool(ok and n_seen > 0 and n_seen >= 0.9 * (prev[0] if prev else 0))
+    conn.execute("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?, ?)", (ts, source, tenure, n_seen, int(complete)))
+    if complete:
+        conn.execute("UPDATE ads SET gone_at=? WHERE source=? AND tenure=? AND last_seen_at < ? "
+                     "AND gone_at IS NULL AND group_id IS NULL", (ts, source, tenure, ts))
+    conn.commit()
+    return complete
+
+
+STORE_RAW = os.environ.get("STORE_RAW", "1") != "0"   # STORE_RAW=0: skip raw_json (CI state stays small)
 
 
 def now() -> str:
@@ -46,7 +84,7 @@ def from_willhaben(l: dict, tenure: str) -> dict:
         lat=l["latitude"], lon=l["longitude"],
         seller_type="private" if l["seller_type"] == "private" else "company",
         seller_name=l["seller_name"], published_at=l["published"], url=l["url"],
-        group_id=None, raw_json=json.dumps(l, ensure_ascii=False),
+        group_id=None, raw_json=json.dumps(l, ensure_ascii=False) if STORE_RAW else None,
     )
 
 
@@ -69,18 +107,18 @@ def from_derstandard(e: dict, tenure: str, group: dict | None = None) -> dict:
         published_at=(e.get("metaData") or {}).get("publishedAt"),
         url=f"{ds.BASE}/detail/{e['id']}",
         group_id=str((group or {}).get("id")) if group else None,
-        raw_json=json.dumps(e, ensure_ascii=False),
+        raw_json=json.dumps(e, ensure_ascii=False) if STORE_RAW else None,
     )
 
 
 # --- iterators ---------------------------------------------------------------------------
-def iter_willhaben(tenure: str, max_pages: int | None):
+def iter_willhaben(tenure: str, max_pages: int | None, status: dict):
     for l in wh.search_all(tenure, max_pages=max_pages):
         yield from_willhaben(l, tenure)
         # search_all paginates internally; one request per 200 rows, so no extra delay needed
 
 
-def iter_derstandard(tenure: str, max_pages: int | None):
+def iter_derstandard(tenure: str, max_pages: int | None, status: dict):
     for district in ds.DISTRICTS:
         n_pages = 0
         for attempt in range(3):  # WAF challenge is intermittent: back off and retry the district
@@ -101,6 +139,7 @@ def iter_derstandard(tenure: str, max_pages: int | None):
                 time.sleep(30)
         else:
             print(f"[ABORT] derstandard district {district} {tenure} gave up after 3 attempts")
+            status["ok"] = False
 
 
 def save(conn: sqlite3.Connection, row: dict, ts: str):
@@ -116,7 +155,8 @@ def save(conn: sqlite3.Connection, row: dict, ts: str):
                rooms=excluded.rooms, postcode=excluded.postcode, district=excluded.district,
                street=COALESCE(excluded.street, ads.street), lat=excluded.lat, lon=excluded.lon,
                seller_type=excluded.seller_type, seller_name=excluded.seller_name,
-               published_at=excluded.published_at, raw_json=excluded.raw_json, last_seen_at=:ts""",
+               published_at=excluded.published_at, raw_json=excluded.raw_json, last_seen_at=:ts,
+               gone_at=NULL""",
         {**row, "ts": ts},
     )
     if row["price_eur"] is not None:
@@ -136,24 +176,34 @@ def main():
 
     conn = sqlite3.connect(a.db)
     conn.executescript(SCHEMA)
+    migrate(conn)
     ts = now()
     sources = {"willhaben": iter_willhaben, "derstandard": iter_derstandard}
+    n_complete = n_run = 0
     for name, it in sources.items():
         if a.source not in (name, "all"):
             continue
         for tenure in ("rent", "buy"):
             if a.tenure not in (tenure, "all"):
                 continue
-            n = 0
-            for row in it(tenure, a.max_pages):
-                save(conn, row, ts)
-                n += 1
-                if n % 500 == 0:
-                    conn.commit()
-                    print(f"[{name} {tenure}] {n} ads")
+            n, status = 0, {"ok": a.max_pages is None}      # --max-pages runs are never complete
+            try:
+                for row in it(tenure, a.max_pages, status):
+                    save(conn, row, ts)
+                    n += 1
+                    if n % 500 == 0:
+                        conn.commit()
+                        print(f"[{name} {tenure}] {n} ads")
+            except Exception as exc:                          # blocked / network: keep what we got
+                print(f"[ERROR] {name} {tenure}: {exc}")
+                status["ok"] = False
             conn.commit()
-            print(f"[DONE] {name} {tenure}: {n} ads")
-
+            done = record_run(conn, name, tenure, ts, n, status["ok"])
+            n_run += 1
+            n_complete += done
+            print(f"[DONE] {name} {tenure}: {n} ads, {'complete' if done else 'INCOMPLETE (no ads marked gone)'}")
+    if a.max_pages is None and n_run and not n_complete:
+        sys.exit("no partition completed: blocked or offline")
 
 if __name__ == "__main__":
     main()

@@ -32,11 +32,18 @@ def jitter(key: str) -> tuple[float, float]:
     return (h[0] / 255 - 0.5) * 0.011, (h[1] / 255 - 0.5) * 0.016
 
 
+def run_days(conn) -> list:
+    """Days (Vienna time) with at least one complete fetch run: the x-axis of the tracking charts."""
+    runs = pd.read_sql_query("SELECT run_ts FROM runs WHERE complete = 1", conn)
+    return sorted(set(pd.to_datetime(runs.run_ts, utc=True, format="ISO8601").dt.tz_convert(VIENNA).dt.strftime("%Y-%m-%d")))
+
+
 def main():
     conn = sqlite3.connect(DB_PATH)
     u = pd.read_sql_query(
         "SELECT source, source_id, tenure, price_eur, area_m2, rooms, postcode, lat, lon, "
-        "seller_type, seller_name, published_at, cluster_id FROM ads_unique", conn)
+        "seller_type, seller_name, published_at, cluster_id, cluster_active, cluster_first_seen, cluster_gone_at "
+        "FROM ads_unique", conn)
     # coordinates of any member of the cluster (derstandard rows have none)
     c = pd.read_sql_query(
         "SELECT cluster_id, AVG(lat) lat2, AVG(lon) lon2 FROM ads_clean WHERE lat IS NOT NULL GROUP BY 1", conn)
@@ -62,6 +69,12 @@ def main():
     u["dow"] = ts.dt.dayofweek
     u["hour"] = ts.dt.hour
 
+    def vday(col):
+        return pd.to_datetime(col, utc=True, format="ISO8601").dt.tz_convert(VIENNA).dt.strftime("%Y-%m-%d")
+
+    u["first"] = vday(u.cluster_first_seen)
+    u["gone_day"] = vday(u.cluster_gone_at).where(u.cluster_active == 0)
+
     u["seller_key"] = u.seller_name.map(norm_seller)
     names = u.dropna(subset=["seller_key"]).groupby("seller_key").seller_name.agg(lambda s: Counter(s).most_common(1)[0][0])
     keys = list(names.index)
@@ -74,13 +87,14 @@ def main():
             round(r.area_m2, 1), r.rooms if pd.notna(r.rooms) else None, r.district,
             r.day, int(r.dow), int(r.hour), int(r.seller_type == "company"),
             kidx.get(r.seller_key, -1), r.source[0] + r.source_id, int(approx[r.Index]),
+            int(r.cluster_active == 0), r.first, r.gone_day if r.cluster_active == 0 else None,
         ])
 
     out = {
         "generated": pd.Timestamp.now(tz=VIENNA).strftime("%Y-%m-%d %H:%M"),
         "cols": ["buy", "lat", "lon", "price", "area", "rooms", "district", "day", "dow", "hour",
-                 "company", "seller", "ref", "approx"],
-        "districts": DISTRICTS, "sellers": list(names.values), "rows": rows,
+                 "company", "seller", "ref", "approx", "gone", "first", "gone_at"],
+        "districts": DISTRICTS, "sellers": list(names.values), "rows": rows, "run_days": run_days(conn),
     }
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
