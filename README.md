@@ -1,4 +1,4 @@
-# Vienna flats: willhaben + derstandard
+# Wohnradar Wien: willhaben + derstandard
 
 ```bash
 python fetch.py          # both sites, rent + buy -> immo.sqlite (table ads, ad_prices); ~15 min
@@ -7,7 +7,7 @@ python export_site.py    # -> docs/data.json
 python -m http.server -d docs   # preview at http://localhost:8000
 ```
 
-Publish: push the repo, then GitHub -> Settings -> Pages -> Deploy from branch -> `/docs`.
+Live: https://jacopo21.github.io/wohnradar-wien/ (GitHub Pages from `/docs`).
 (`immo.sqlite` is git-ignored; only `docs/data.json` is published.)
 
 - `clients/` were generated with [reverse-api-engineer](https://github.com/kalil0321/reverse-api-engineer)
