@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wohnradar Wien: rent vs buy</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <style>
   :root {
     color-scheme: light;
@@ -37,8 +38,33 @@
   input[type=number], select { width: 76px; padding: 3px 6px; border: 1px solid var(--grid); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; }
   select { width: auto; }
   #count { margin-left: auto; font-weight: 600; }
-  #map { height: 560px; border: 1px solid var(--grid); border-radius: 8px; }
-  .legend { display: flex; gap: 16px; margin: 8px 0; color: var(--text-2); }
+  #mapwrap { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px; }
+  @media (max-width: 860px) { #mapwrap { grid-template-columns: 1fr; } }
+  #map { height: 620px; border: 1px solid var(--grid); border-radius: 8px; }
+  #inview { height: 620px; display: flex; flex-direction: column; border: 1px solid var(--grid); border-radius: 8px; overflow: hidden; }
+  #inview .ph { padding: 8px 10px; border-bottom: 1px solid var(--grid); display: grid; gap: 6px; }
+  #inview .ph select, #inview .ph button { width: 100%; }
+  #inview .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #vcount { font-weight: 600; }
+  #vlist { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+  #vlist li button { width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--grid); color: var(--text);
+                     padding: 7px 10px; font: inherit; cursor: pointer; display: block; }
+  #vlist li button:hover, #vlist li button:focus-visible { background: var(--surface-2); outline: none; }
+  #vlist .l1 { font-weight: 600; } #vlist .l2 { color: var(--text-2); font-size: 12px; }
+  .pin svg, .star svg { display: block; filter: drop-shadow(0 1px 1.5px rgba(0,0,0,.45)); }
+  .pin:hover { z-index: 9999 !important; transform-origin: 50% 100%; } .pin:hover svg { transform: scale(1.25); transform-origin: 50% 100%; }
+  .cl { border-radius: 50%; display: grid; place-items: center; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+  .cl span { background: var(--surface); color: var(--text); border-radius: 50%; display: grid; place-items: center; font-weight: 600; font-size: 12px; }
+  .badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--surface-2); color: var(--text-2); margin-left: 6px; }
+  table.gold { border-collapse: collapse; width: 100%; font-size: 13px; }
+  table.gold th { text-align: right; color: var(--text-2); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--grid); cursor: pointer; white-space: nowrap; }
+  table.gold th:first-child, table.gold td:first-child { text-align: left; }
+  table.gold td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--grid); }
+  table.gold td.ttl { text-align: left; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table.gold button { border: 1px solid var(--grid); background: var(--surface); color: var(--text); border-radius: 6px; cursor: pointer; font: inherit; padding: 1px 8px; }
+  .chip.gold[aria-pressed="true"] { background: #f2a600; border-color: #f2a600; color: #191919; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0; color: var(--text-2); }
+  .legend svg { width: auto; display: inline-block; }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
   .sw { display: inline-block; width: 12px; height: 8px; border-radius: 2px; margin-right: 5px; }
   .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px; }
@@ -73,6 +99,7 @@
 
   <div class="filters" role="group" aria-label="Filters">
     <div class="grp"><button class="chip rent" id="f-rent" aria-pressed="true">Rent</button><button class="chip buy" id="f-buy" aria-pressed="true">Buy</button></div>
+    <div class="grp"><button class="chip gold" id="f-gold" aria-pressed="false" title="Rent, whole flat, > 50 m² and < € 1,000 per month">★ Golden</button></div>
     <div class="grp"><label class="t">Rooms</label><span id="f-rooms"></span></div>
     <div class="grp"><label class="t" for="f-min">Size m²</label><input id="f-min" type="number" min="0" placeholder="min"> – <input id="f-max" type="number" min="0" placeholder="max"></div>
     <div class="grp"><label class="t" for="f-seller">Seller</label>
@@ -85,9 +112,26 @@
   </div>
 
   <h2>Map</h2>
-  <p class="note">Every unique flat (willhaben and derstandard merged, duplicates removed). Click a dot for details.</p>
-  <div class="legend"><span><i class="dot" style="background:var(--buy)"></i>Buy</span><span><i class="dot" style="background:var(--rent)"></i>Rent</span><span><i class="dot" style="border:1.5px solid var(--text-2)"></i>Hollow = no longer available</span><span id="approxNote"></span></div>
-  <div id="map"></div>
+  <p class="note">Every unique flat (willhaben and derstandard merged, duplicates removed). Zoom into a cluster, hover a pin for a summary, click it for details and the link to the ad. The list on the right follows the map view.</p>
+  <div class="legend" id="mapLegend"></div>
+  <div id="mapwrap">
+    <div id="map"></div>
+    <aside id="inview" aria-label="Flats in the current map view">
+      <div class="ph">
+        <div id="vcount"></div>
+        <div class="row2">
+          <select id="v-sort" aria-label="Sort"><option value="new">Newest</option><option value="m2">Cheapest €/m²</option><option value="price">Lowest price</option><option value="area">Largest</option></select>
+          <select id="v-district" aria-label="Jump to district"></select>
+        </div>
+        <button class="chip" id="v-reset">Show all of Vienna</button>
+      </div>
+      <ol id="vlist"></ol>
+    </aside>
+  </div>
+
+  <h2>★ Golden stars</h2>
+  <p class="note" id="goldNote"></p>
+  <div id="goldTable" style="overflow-x:auto"></div>
 
   <h2>Price range by district</h2>
   <p class="note">Thin line = 10th–90th percentile, bar = middle 50 %, tick = median. Follows the rooms, size and seller filters above. Districts with fewer than 5 flats are left blank.</p>
@@ -116,6 +160,7 @@
 <div id="tip"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -123,12 +168,12 @@ const NS = "http://www.w3.org/2000/svg";
 const nf0 = new Intl.NumberFormat("de-AT", { maximumFractionDigits: 0 }), nf1 = new Intl.NumberFormat("de-AT", { maximumFractionDigits: 1 });
 const fmt = (n) => nf0.format(n);
 const fmt1 = { format: (n) => nf1.format(n) };
-const C = { buy: 0, lat: 1, lon: 2, price: 3, area: 4, rooms: 5, district: 6, day: 7, dow: 8, hour: 9, company: 10, seller: 11, ref: 12, approx: 13, gone: 14, first: 15, goneAt: 16 };
+const C = { buy: 0, lat: 1, lon: 2, price: 3, area: 4, rooms: 5, district: 6, day: 7, dow: 8, hour: 9, company: 10, seller: 11, ref: 12, approx: 13, gone: 14, first: 15, goneAt: 16, gold: 17, title: 18 };
 const COLOR = ["var(--rent)", "var(--buy)"];          // index = buy flag
 const NAME = ["Rent", "Buy"];
 const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 let D, ROWS, map, layer;
-const S = { tenure: [true, true], rooms: new Set(), min: null, max: null, seller: "all", metric: "m2", status: "live" };
+const S = { tenure: [true, true], rooms: new Set(), min: null, max: null, seller: "all", metric: "m2", status: "live", gold: false };
 
 // ---------- helpers ----------
 function el(tag, attrs = {}, text) {
@@ -190,6 +235,7 @@ function svgIn(c, w, hgt) {
 function filtered(ignoreRoomSize = false, ignoreStatus = false) {
   return ROWS.filter((r) => {
     if (!S.tenure[r[C.buy]]) return false;
+    if (S.gold && !isGold(r)) return false;
     if (!ignoreStatus && S.status !== "all" && r[C.gone] !== (S.status === "gone" ? 1 : 0)) return false;
     if (S.seller !== "all" && r[C.company] !== +S.seller) return false;
     if (!ignoreRoomSize) {
@@ -202,45 +248,136 @@ function filtered(ignoreRoomSize = false, ignoreStatus = false) {
 }
 
 // ---------- map ----------
+const PIN_PATH = "M13 1C6.4 1 1 6.3 1 12.8c0 8.6 12 22 12 22s12-13.4 12-22C25 6.3 19.6 1 13 1z";
+const pinSvg = (col, gone) => `<svg width="26" height="36" viewBox="0 0 26 36" aria-hidden="true"><path d="${PIN_PATH}" style="fill:${gone ? "var(--surface)" : col};stroke:${gone ? col : "var(--surface)"};stroke-width:${gone ? 2.5 : 1.5}"/><circle cx="13" cy="13" r="4.6" style="fill:${gone ? col : "#fff"}"/></svg>`;
+const STAR_SVG = '<svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.8l3 6.6 7.2.8-5.4 4.8 1.5 7.1L12 17.4 5.7 21.1l1.5-7.1L1.8 9.2l7.2-.8z" fill="#f2a600" stroke="#6b4700" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+let ICON;
+function makeIcons() {
+  const mk = (svg, w, h) => L.divIcon({ html: svg, className: "pin", iconSize: [w, h], iconAnchor: [w / 2, h - 1], popupAnchor: [0, -h + 4] });
+  ICON = { pin: [[mk(pinSvg("var(--rent)", 0), 26, 36), mk(pinSvg("var(--rent)", 1), 26, 36)], [mk(pinSvg("var(--buy)", 0), 26, 36), mk(pinSvg("var(--buy)", 1), 26, 36)]], star: mk(STAR_SVG, 30, 30) };
+}
+function clusterIcon(c) {
+  const kids = c.getAllChildMarkers(), n = kids.length, buy = kids.filter((m) => m.options.row[C.buy]).length;
+  const size = n < 50 ? 38 : n < 500 ? 46 : 56, ring = 5;
+  return L.divIcon({ className: "", iconSize: [size, size],
+    html: `<div class="cl" style="width:${size}px;height:${size}px;background:conic-gradient(var(--buy) 0 ${(buy / n) * 360}deg, var(--rent) 0)"><span style="width:${size - 2 * ring}px;height:${size - 2 * ring}px">${n}</span></div>` });
+}
+let cur = [];                                   // rows currently on the map
 function initMap() {
-  map = L.map("map", { preferCanvas: true }).setView([48.2082, 16.3738], 12);
+  makeIcons();
+  map = L.map("map", { zoomSnap: 0.5 }).setView([48.2082, 16.3738], 12);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19, className: "tiles", attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
-  layer = L.layerGroup().addTo(map);
+  L.control.scale({ imperial: false }).addTo(map);
+  layer = L.markerClusterGroup({ chunkedLoading: true, maxClusterRadius: 45, showCoverageOnHover: false, iconCreateFunction: clusterIcon }).addTo(map);
+  gold = L.markerClusterGroup({ chunkedLoading: true, maxClusterRadius: 40, showCoverageOnHover: false,
+    iconCreateFunction: (c) => L.divIcon({ className: "", iconSize: [40, 40], html: `<div class="cl" style="width:40px;height:40px;background:#f2a600"><span style="width:32px;height:32px;color:#6b4700">★${c.getChildCount()}</span></div>` }) }).addTo(map);
+  const open = (e) => openFlat(e.layer.options.row);
+  layer.on("click", open);
+  gold.on("click", open);
+  map.on("moveend", updateList);
+  $("v-reset").onclick = () => { $("v-district").value = ""; map.flyTo([48.2082, 16.3738], 12); };
+  $("v-district").onchange = (e) => {
+    const d = +e.target.value; if (!d) return $("v-reset").click();
+    const ps = cur.filter((r) => r[C.district] === d && !r[C.approx]);
+    const pts = (ps.length > 5 ? ps : ROWS.filter((r) => r[C.district] === d)).map((r) => [r[C.lat], r[C.lon]]);
+    const lat = pts.map((p) => p[0]).sort((a, b) => a - b), lon = pts.map((p) => p[1]).sort((a, b) => a - b);
+    map.flyToBounds([[q(lat, .03), q(lon, .03)], [q(lat, .97), q(lon, .97)]], { padding: [20, 20] });
+  };
+  $("v-sort").onchange = updateList;
+  D.districts.forEach((d, i) => $("v-district").appendChild(h("option", { value: i + 1 }, `${i + 1}. ${d}`)));
+  $("v-district").prepend(h("option", { value: "" }, "Jump to district…"));
+  $("v-district").value = "";
 }
-const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+let gold;
+const isGold = (r) => r[C.gold] === 1 && r[C.gone] === 0;
+const SUBSIDISED = /gemeinde|direktvergabe|wiener[- ]?wohnen|punkte|genossenschaft|gesiba|wbv|sozial|geförder/i;
+function openFlat(r, zoom) {
+  if (zoom) map.flyTo([r[C.lat], r[C.lon]], Math.max(map.getZoom(), 16), { duration: 0.6 });
+  L.popup({ offset: [0, isGold(r) ? -10 : -24], maxWidth: 300 }).setLatLng([r[C.lat], r[C.lon]]).setContent(popup(r)).openOn(map);
+}
 function popup(r) {
   const box = h("div");
-  const line = (t, bold) => { const d = h("div", {}, t); if (bold) d.style.fontWeight = "600"; box.appendChild(d); };
+  const line = (t, bold) => { const d = h("div", {}, t); if (bold) d.style.fontWeight = "600"; box.appendChild(d); return d; };
+  if (isGold(r)) line("★ Golden star: whole flat > " + D.gold.min_area + " m², under € " + fmt(D.gold.max_price), true).style.color = "#b27800";
+  if (r[C.title]) line(r[C.title]);
   line(`${r[C.buy] ? "Buy" : "Rent"} · € ${fmt(r[C.price])}${r[C.buy] ? "" : " / month"}`, true);
   line(`${fmt1.format(r[C.area])} m² · ${r[C.rooms] ?? "?"} rooms · € ${fmt(r[C.price] / r[C.area])}/m²`);
   line(`${r[C.district]}. ${D.districts[r[C.district] - 1]}`);
   line(`${r[C.company] ? (D.sellers[r[C.seller]] || "Company") : "Private"} · published ${r[C.day]}`);
+  if (r[C.title] && SUBSIDISED.test(r[C.title])) line("Looks like subsidised housing: eligibility rules may apply.").style.color = "var(--text-2)";
   if (r[C.gone]) {
     const days = Math.round((new Date(r[C.goneAt]) - new Date(r[C.first])) / 864e5);
     line(`No longer available since ${r[C.goneAt]} (seen online ${days} day${days === 1 ? "" : "s"} or more)`, true);
   } else line(`Available · first seen ${r[C.first]}`);
   if (r[C.approx]) line("Location approximate (district level)");
-  const ref = r[C.ref], a = h("a", { target: "_blank", rel: "noopener" }, r[C.gone] ? "Open listing (may already be removed)" : "Open listing");
+  const ref = r[C.ref], a = h("a", { target: "_blank", rel: "noopener" }, r[C.gone] ? "Open listing (may already be removed)" : "Open listing ↗");
   a.href = (ref[0] === "w" ? "https://www.willhaben.at/iad/object?adId=" : "https://immobilien.derstandard.at/detail/") + ref.slice(1);
   box.appendChild(a);
   return box;
 }
+const summary = (r) => `${r[C.buy] ? "Buy" : "Rent"} € ${fmt(r[C.price])} · ${fmt1.format(r[C.area])} m² · ${r[C.rooms] ?? "?"} rooms${r[C.gone] ? " (gone)" : ""}`;
 let mapTimer;
 function drawMap(rows) {
+  cur = rows;
   clearTimeout(mapTimer);
   mapTimer = setTimeout(() => {
-    layer.clearLayers();
-    for (const buy of [1, 0]) {                 // rent on top: it is the smaller set
-      const col = css(buy ? "--buy" : "--rent");
-      for (const r of rows) if (r[C.buy] === buy)
-        L.circleMarker([r[C.lat], r[C.lon]], r[C.gone]
-          ? { radius: 3.6, color: col, weight: 1.5, fill: false, opacity: 0.9 }
-          : { radius: 3.2, stroke: false, fillColor: col, fillOpacity: 0.55 })
-          .bindPopup(() => popup(r)).addTo(layer);
+    layer.clearLayers(); gold.clearLayers();
+    const pins = [], goldPins = [];
+    for (const r of rows) {
+      const ll = [r[C.lat], r[C.lon]];
+      if (isGold(r)) goldPins.push(L.marker(ll, { icon: ICON.star, row: r, title: "★ " + summary(r), zIndexOffset: 1000 }));
+      else pins.push(L.marker(ll, { icon: ICON.pin[r[C.buy]][r[C.gone]], row: r, title: summary(r) }));
     }
+    layer.addLayers(pins); gold.addLayers(goldPins);
+    updateList();
   }, 120);
+}
+function updateList() {
+  if (!map || !cur) return;
+  const b = map.getBounds(), key = $("v-sort").value;
+  const inb = cur.filter((r) => b.contains([r[C.lat], r[C.lon]]));
+  const val2 = { m2: (r) => r[C.price] / r[C.area], price: (r) => r[C.price], area: (r) => -r[C.area], new: (r) => -Date.parse(r[C.day]) }[key];
+  inb.sort((x, y) => val2(x) - val2(y));
+  $("vcount").textContent = `${fmt(inb.length)} flats in view` + (inb.length > 60 ? " (first 60 shown)" : "");
+  const ol = $("vlist"); ol.replaceChildren();
+  for (const r of inb.slice(0, 60)) {
+    const li = h("li"), btn = h("button");
+    btn.appendChild(h("div", { class: "l1" }, `${isGold(r) ? "★ " : ""}€ ${fmt(r[C.price])}${r[C.buy] ? "" : " /mo"} · ${fmt1.format(r[C.area])} m² · € ${fmt(r[C.price] / r[C.area])}/m²`));
+    btn.appendChild(h("div", { class: "l2" }, `${NAME[r[C.buy]]} · ${r[C.rooms] ?? "?"} rooms · ${r[C.district]}. ${D.districts[r[C.district] - 1]}${r[C.gone] ? " · gone" : ""}`));
+    btn.onclick = () => openFlat(r, true);
+    li.appendChild(btn); ol.appendChild(li);
+  }
+}
+
+// ---------- golden stars table ----------
+let goldSort = { k: "m2", dir: 1 };
+function goldTable() {
+  const rows = filtered(false, true).filter(isGold);
+  $("goldNote").textContent = `Whole rental flats larger than ${D.gold.min_area} m² and under € ${fmt(D.gold.max_price)} per month that are available now (${fmt(rows.length)} found; shared-flat rooms are excluded). ` +
+    "Many are municipal or cooperative flats that need eligibility points: those are tagged. Follows the filters above, except Status.";
+  const cols = [["title", "Ad", (r) => r[C.title] || ""], ["price", "€ / month", (r) => r[C.price]], ["area", "m²", (r) => r[C.area]], ["rooms", "Rooms", (r) => r[C.rooms] ?? 0],
+    ["m2", "€ / m²", (r) => r[C.price] / r[C.area]], ["district", "District", (r) => r[C.district]], ["day", "Published", (r) => r[C.day]], ["", "", null]];
+  const sc = cols.find((c) => c[0] === goldSort.k) || cols[4];
+  rows.sort((x, y) => (sc[2](x) > sc[2](y) ? 1 : sc[2](x) < sc[2](y) ? -1 : 0) * goldSort.dir);
+  const t = h("table", { class: "gold" }), hr = h("tr");
+  for (const [k, label] of cols) {
+    const th = h("th", {}, label + (k === goldSort.k ? (goldSort.dir > 0 ? " ▲" : " ▼") : ""));
+    if (k) th.onclick = () => { goldSort = { k, dir: goldSort.k === k ? -goldSort.dir : 1 }; goldTable(); };
+    hr.appendChild(th);
+  }
+  t.appendChild(hr);
+  for (const r of rows) {
+    const tr = h("tr"), ttl = h("td", { class: "ttl", title: r[C.title] || "" }, r[C.title] || "");
+    if (SUBSIDISED.test(r[C.title] || "")) ttl.appendChild(h("span", { class: "badge" }, "subsidised?"));
+    tr.appendChild(ttl);
+    for (const v of [`€ ${fmt(r[C.price])}`, fmt1.format(r[C.area]), r[C.rooms] ?? "?", fmt(r[C.price] / r[C.area]), `${r[C.district]}. ${D.districts[r[C.district] - 1]}`, r[C.day]]) tr.appendChild(h("td", {}, String(v)));
+    const td = h("td"), b = h("button", {}, "Show on map");
+    b.onclick = () => { $("map").scrollIntoView({ behavior: "smooth", block: "center" }); openFlat(r, true); };
+    td.appendChild(b); tr.appendChild(td); t.appendChild(tr);
+  }
+  $("goldTable").replaceChildren(t);
 }
 
 // ---------- district range chart ----------
@@ -459,6 +596,7 @@ function render() {
   const rows = filtered(), base = filtered(true);
   $("count").textContent = `${fmt(rows.length)} flats`;
   drawMap(rows);
+  goldTable();
   const dh = $("districts"); dh.replaceChildren();
   const sr = districtStats(rows, 0), sb = districtStats(rows, 1);
   if (S.tenure[0]) districtChart(dh, sr, 0);
@@ -487,6 +625,7 @@ function bindFilters() {
   $("f-min").oninput = (e) => { S.min = e.target.value === "" ? null : +e.target.value; rerender(); };
   $("f-max").oninput = (e) => { S.max = e.target.value === "" ? null : +e.target.value; rerender(); };
   $("f-seller").onchange = (e) => { S.seller = e.target.value; rerender(); };
+  $("f-gold").onclick = (e) => { S.gold = !S.gold; e.currentTarget.setAttribute("aria-pressed", S.gold); rerender(); };
   $("f-status").onchange = (e) => { S.status = e.target.value; rerender(); };
   $("f-metric").onchange = (e) => { S.metric = e.target.value; rerender(); };
 }
@@ -495,7 +634,12 @@ fetch("data.json").then((r) => r.json()).then((d) => {
   D = d; ROWS = d.rows;
   const ap = ROWS.filter((r) => r[C.approx]).length;
   $("sub").textContent = `${fmt(ROWS.length)} unique flats in Vienna from willhaben.at and immobilien.derstandard.at · data of ${d.generated}`;
-  $("approxNote").textContent = `${fmt(ap)} flats without exact coordinates are placed near their district centre.`;
+  const lg = $("mapLegend");
+  lg.innerHTML = '<span><svg width="12" height="16" viewBox="0 0 26 36" style="vertical-align:-3px"><path d="' + PIN_PATH + '" style="fill:var(--buy)"/></svg> Buy</span>' +
+    '<span><svg width="12" height="16" viewBox="0 0 26 36" style="vertical-align:-3px"><path d="' + PIN_PATH + '" style="fill:var(--rent)"/></svg> Rent</span>' +
+    '<span><svg width="12" height="16" viewBox="0 0 26 36" style="vertical-align:-3px"><path d="' + PIN_PATH + '" style="fill:var(--surface);stroke:var(--text-2);stroke-width:3"/></svg> no longer available</span>' +
+    '<span><svg width="16" height="16" viewBox="0 0 24 24" style="vertical-align:-3px"><path d="M12 1.8l3 6.6 7.2.8-5.4 4.8 1.5 7.1L12 17.4 5.7 21.1l1.5-7.1L1.8 9.2l7.2-.8z" fill="#f2a600" stroke="#6b4700" stroke-width="1.3"/></svg> golden star: rent, > ' + d.gold.min_area + ' m², < € ' + fmt(d.gold.max_price) + '</span>' +
+    '<span>Clusters: ring shows red (buy) / blue (rent) share</span><span>' + fmt(ap) + ' flats without exact coordinates sit near their district centre.</span>';
   $("foot").textContent = "Source: public listing pages of willhaben.at and immobilien.derstandard.at, fetched on the date above. The same flat on both sites (same area, rooms, price, postcode and seller or title) is counted once. Prices are as advertised (rent = monthly gross as shown by the site), not transaction prices. Outliers (area under 12 m² or over 600 m², implausible €/m²) are removed.";
   const g = ROWS.filter((r) => r[C.gone]).length;
   $("f-status").options[0].text = `Available (${fmt(ROWS.length - g)})`;

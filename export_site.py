@@ -12,12 +12,18 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+import re
+
 from dedupe import norm_seller
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "immo.sqlite"
 OUT = ROOT / "docs" / "data.json"
 VIENNA = ZoneInfo("Europe/Vienna")
+GOLD = {"min_area": 50, "max_price": 1000}   # golden star: whole rental flat > 50 m² and < € 1,000 / month
+# rooms in shared flats are listed with the whole flat's area but only the room's rent: not a deal
+SHARED = re.compile(r"\b(?:wg|wohngemeinschaft|studentenzimmer|einzelzimmer|doppelzimmer|mitbewohner\w*|untermiete|"
+                    r"bettplatz|studentenheim|schlafplatz|zimmer\s+zu\s+vermieten|zimmer\s+in\s+(?:einer|\d+er))\b", re.I)
 DISTRICTS = [
     "Innere Stadt", "Leopoldstadt", "Landstraße", "Wieden", "Margareten", "Mariahilf", "Neubau",
     "Josefstadt", "Alsergrund", "Favoriten", "Simmering", "Meidling", "Hietzing", "Penzing",
@@ -42,7 +48,7 @@ def main():
     conn = sqlite3.connect(DB_PATH)
     u = pd.read_sql_query(
         "SELECT source, source_id, tenure, price_eur, area_m2, rooms, postcode, lat, lon, "
-        "seller_type, seller_name, published_at, cluster_id, cluster_active, cluster_first_seen, cluster_gone_at "
+        "seller_type, seller_name, title, published_at, cluster_id, cluster_active, cluster_first_seen, cluster_gone_at "
         "FROM ads_unique", conn)
     # coordinates of any member of the cluster (derstandard rows have none)
     c = pd.read_sql_query(
@@ -75,6 +81,9 @@ def main():
     u["first"] = vday(u.cluster_first_seen)
     u["gone_day"] = vday(u.cluster_gone_at).where(u.cluster_active == 0)
 
+    u["gold"] = ((u.tenure == "rent") & (u.area_m2 > GOLD["min_area"]) & (u.price_eur < GOLD["max_price"])
+                 & ~u.title.fillna("").str.contains(SHARED)).astype(int)
+
     u["seller_key"] = u.seller_name.map(norm_seller)
     names = u.dropna(subset=["seller_key"]).groupby("seller_key").seller_name.agg(lambda s: Counter(s).most_common(1)[0][0])
     keys = list(names.index)
@@ -88,13 +97,14 @@ def main():
             r.day, int(r.dow), int(r.hour), int(r.seller_type == "company"),
             kidx.get(r.seller_key, -1), r.source[0] + r.source_id, int(approx[r.Index]),
             int(r.cluster_active == 0), r.first, r.gone_day if r.cluster_active == 0 else None,
+            int(r.gold), r.title if r.gold else None,
         ])
 
     out = {
         "generated": pd.Timestamp.now(tz=VIENNA).strftime("%Y-%m-%d %H:%M"),
         "cols": ["buy", "lat", "lon", "price", "area", "rooms", "district", "day", "dow", "hour",
-                 "company", "seller", "ref", "approx", "gone", "first", "gone_at"],
-        "districts": DISTRICTS, "sellers": list(names.values), "rows": rows, "run_days": run_days(conn),
+                 "company", "seller", "ref", "approx", "gone", "first", "gone_at", "gold", "title"],
+        "gold": GOLD, "districts": DISTRICTS, "sellers": list(names.values), "rows": rows, "run_days": run_days(conn),
     }
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
