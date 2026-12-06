@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vienna flats: rent vs buy</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root {
+    color-scheme: light;
+    --surface: #ffffff; --surface-2: #f4f4f4; --grid: #e6e6e6;
+    --text: #191919; --text-2: #666666;
+    --rent: #257de0; --buy: #ec4647;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface: #191919; --surface-2: #262626; --grid: #333333;
+      --text: #efefef; --text-2: #9c9c9c;
+      --rent: #338ced; --buy: #eb6263;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--surface); color: var(--text); }
+  main { max-width: 1180px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 22px; margin: 4px 0 2px; }
+  h2 { font-size: 16px; margin: 32px 0 4px; }
+  p.note { color: var(--text-2); margin: 2px 0 10px; max-width: 80ch; }
+  .filters { position: sticky; top: 0; z-index: 1000; background: var(--surface); border-bottom: 1px solid var(--grid);
+             display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0; }
+  .filters .grp { display: flex; align-items: center; gap: 6px; }
+  .filters label.t { color: var(--text-2); font-size: 12px; }
+  .chip { border: 1px solid var(--grid); background: var(--surface); color: var(--text); border-radius: 14px; padding: 3px 10px; cursor: pointer; font: inherit; }
+  .chip[aria-pressed="true"] { background: var(--text); color: var(--surface); border-color: var(--text); }
+  .chip.rent[aria-pressed="true"] { background: var(--rent); border-color: var(--rent); color: #fff; }
+  .chip.buy[aria-pressed="true"] { background: var(--buy); border-color: var(--buy); color: #fff; }
+  input[type=number], select { width: 76px; padding: 3px 6px; border: 1px solid var(--grid); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; }
+  select { width: auto; }
+  #count { margin-left: auto; font-weight: 600; }
+  #map { height: 560px; border: 1px solid var(--grid); border-radius: 8px; }
+  .legend { display: flex; gap: 16px; margin: 8px 0; color: var(--text-2); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  .sw { display: inline-block; width: 12px; height: 8px; border-radius: 2px; margin-right: 5px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px; }
+  .grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; }
+  .card h3 { font-size: 13px; margin: 0 0 4px; font-weight: 600; }
+  svg { width: 100%; height: auto; display: block; overflow: visible; }
+  svg text { fill: var(--text-2); font-size: 11px; }
+  svg text.v { fill: var(--text); }
+  svg .grid { stroke: var(--grid); stroke-width: 1; }
+  .hit { fill: transparent; }
+  .hit:hover { fill: color-mix(in srgb, var(--text) 7%, transparent); }
+  #tip { position: fixed; pointer-events: none; z-index: 2000; background: var(--surface); color: var(--text); border: 1px solid var(--grid);
+         box-shadow: 0 2px 8px rgba(0,0,0,.18); border-radius: 6px; padding: 6px 9px; font-size: 12px; display: none; max-width: 260px; }
+  #tip b { display: block; font-size: 13px; }
+  #tip span { color: var(--text-2); }
+  table.heat { border-collapse: separate; border-spacing: 2px; width: 100%; }
+  table.heat th { font-weight: 400; color: var(--text-2); font-size: 11px; padding: 2px 4px; }
+  table.heat td { text-align: center; padding: 8px 2px; border-radius: 4px; font-size: 12px; }
+  details { margin-top: 12px; color: var(--text-2); }
+  details table { border-collapse: collapse; margin-top: 6px; color: var(--text); }
+  details td, details th { padding: 2px 10px; text-align: right; border-bottom: 1px solid var(--grid); }
+  details td:first-child, details th:first-child { text-align: left; }
+  footer { margin: 40px 0 20px; color: var(--text-2); font-size: 12px; max-width: 90ch; }
+  @media (prefers-color-scheme: dark) { .tiles { filter: invert(1) hue-rotate(180deg) brightness(.85) contrast(.9); } }
+  .leaflet-popup-content { font: 13px/1.4 system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Vienna flats: rent vs buy</h1>
+  <p class="note" id="sub">Loading…</p>
+
+  <div class="filters" role="group" aria-label="Filters">
+    <div class="grp"><button class="chip rent" id="f-rent" aria-pressed="true">Rent</button><button class="chip buy" id="f-buy" aria-pressed="true">Buy</button></div>
+    <div class="grp"><label class="t">Rooms</label><span id="f-rooms"></span></div>
+    <div class="grp"><label class="t" for="f-min">Size m²</label><input id="f-min" type="number" min="0" placeholder="min"> – <input id="f-max" type="number" min="0" placeholder="max"></div>
+    <div class="grp"><label class="t" for="f-seller">Seller</label>
+      <select id="f-seller"><option value="all">All</option><option value="0">Private</option><option value="1">Company</option></select></div>
+    <div class="grp"><label class="t" for="f-metric">Price as</label>
+      <select id="f-metric"><option value="m2">€ per m²</option><option value="abs">Total (€ / € per month)</option></select></div>
+    <div id="count"></div>
+  </div>
+
+  <h2>Map</h2>
+  <p class="note">Every unique flat (willhaben and derstandard merged, duplicates removed). Click a dot for details.</p>
+  <div class="legend"><span><i class="dot" style="background:var(--buy)"></i>Buy</span><span><i class="dot" style="background:var(--rent)"></i>Rent</span><span id="approxNote"></span></div>
+  <div id="map"></div>
+
+  <h2>Price range by district</h2>
+  <p class="note">Thin line = 10th–90th percentile, bar = middle 50 %, tick = median. Follows the rooms, size and seller filters above. Districts with fewer than 5 flats are left blank.</p>
+  <div class="grid2" id="districts"></div>
+  <details><summary>Table view</summary><div id="distTable"></div></details>
+
+  <h2>How prices are distributed</h2>
+  <div class="grid2" id="hists"></div>
+  <h3 style="font-size:13px;margin:24px 0 2px">Median price by rooms × size</h3>
+  <p class="note">Ignores the rooms and size filters (they are the axes here); empty cell = fewer than 5 flats.</p>
+  <div class="grid2" id="heats"></div>
+
+  <h2>When are flats published?</h2>
+  <p class="note" id="timeNote"></p>
+  <div class="grid3" id="timing"></div>
+
+  <h2>Who publishes?</h2>
+  <div class="grid2" id="sellers"></div>
+
+  <footer id="foot"></footer>
+</main>
+<div id="tip"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const nf0 = new Intl.NumberFormat("de-AT", { maximumFractionDigits: 0 }), nf1 = new Intl.NumberFormat("de-AT", { maximumFractionDigits: 1 });
+const fmt = (n) => nf0.format(n);
+const fmt1 = { format: (n) => nf1.format(n) };
+const C = { buy: 0, lat: 1, lon: 2, price: 3, area: 4, rooms: 5, district: 6, day: 7, dow: 8, hour: 9, company: 10, seller: 11, ref: 12, approx: 13 };
+const COLOR = ["var(--rent)", "var(--buy)"];          // index = buy flag
+const NAME = ["Rent", "Buy"];
+const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+let D, ROWS, map, layer;
+const S = { tenure: [true, true], rooms: new Set(), min: null, max: null, seller: "all", metric: "m2" };
+
+// ---------- helpers ----------
+function el(tag, attrs = {}, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function h(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function q(sorted, p) {
+  const i = (sorted.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+}
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p;
+}
+function ticks(max) { const s = niceStep(max / 4), t = []; for (let v = 0; ; v += s) { t.push(v); if (v >= max - 1e-9) break; } return t; }
+const val = (r) => (S.metric === "m2" ? r[C.price] / r[C.area] : r[C.price]);
+const unit = (buy) => (S.metric === "m2" ? (buy ? "€ per m²" : "€ per m² per month") : (buy ? "€ purchase price" : "€ per month"));
+const roomBucket = (r) => (r == null ? 0 : r < 1 ? 1 : Math.min(4, Math.floor(r)));
+const short = (n) => (n >= 1e6 ? fmt1.format(n / 1e6) + "M" : n >= 1e4 ? fmt(n / 1e3) + "k" : fmt(n));
+
+// tooltip: one shared div, content built with textContent
+const tip = $("tip");
+function attachTip(node, build) {
+  const show = (ev) => {
+    tip.replaceChildren(...build());
+    tip.style.display = "block";
+    const x = ev.clientX + 14, y = ev.clientY + 14;
+    tip.style.left = Math.min(x, innerWidth - tip.offsetWidth - 8) + "px";
+    tip.style.top = Math.min(y, innerHeight - tip.offsetHeight - 8) + "px";
+  };
+  node.addEventListener("pointermove", show);
+  node.addEventListener("pointerleave", () => (tip.style.display = "none"));
+  node.addEventListener("focus", () => { const b = node.getBoundingClientRect(); show({ clientX: b.left, clientY: b.top }); });
+  node.addEventListener("blur", () => (tip.style.display = "none"));
+}
+const T = (title, ...lines) => [h("b", {}, title), ...lines.map((l) => { const s = h("span", {}, l); s.style.display = "block"; return s; })];
+
+function card(host, title) {
+  const c = h("div", { class: "card" });
+  c.appendChild(h("h3", {}, title));
+  host.appendChild(c);
+  return c;
+}
+function svgIn(c, w, hgt) {
+  const s = el("svg", { viewBox: `0 0 ${w} ${hgt}`, role: "img" });
+  c.appendChild(s);
+  return s;
+}
+
+// ---------- filtering ----------
+function filtered(ignoreRoomSize = false) {
+  return ROWS.filter((r) => {
+    if (!S.tenure[r[C.buy]]) return false;
+    if (S.seller !== "all" && r[C.company] !== +S.seller) return false;
+    if (!ignoreRoomSize) {
+      if (S.rooms.size && !S.rooms.has(roomBucket(r[C.rooms]))) return false;
+      if (S.min != null && r[C.area] < S.min) return false;
+      if (S.max != null && r[C.area] > S.max) return false;
+    }
+    return true;
+  });
+}
+
+// ---------- map ----------
+function initMap() {
+  map = L.map("map", { preferCanvas: true }).setView([48.2082, 16.3738], 12);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, className: "tiles", attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(map);
+  layer = L.layerGroup().addTo(map);
+}
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function popup(r) {
+  const box = h("div");
+  const line = (t, bold) => { const d = h("div", {}, t); if (bold) d.style.fontWeight = "600"; box.appendChild(d); };
+  line(`${r[C.buy] ? "Buy" : "Rent"} · € ${fmt(r[C.price])}${r[C.buy] ? "" : " / month"}`, true);
+  line(`${fmt1.format(r[C.area])} m² · ${r[C.rooms] ?? "?"} rooms · € ${fmt(r[C.price] / r[C.area])}/m²`);
+  line(`${r[C.district]}. ${D.districts[r[C.district] - 1]}`);
+  line(`${r[C.company] ? (D.sellers[r[C.seller]] || "Company") : "Private"} · published ${r[C.day]}`);
+  if (r[C.approx]) line("Location approximate (district level)");
+  const ref = r[C.ref], a = h("a", { target: "_blank", rel: "noopener" }, "Open listing");
+  a.href = (ref[0] === "w" ? "https://www.willhaben.at/iad/object?adId=" : "https://immobilien.derstandard.at/detail/") + ref.slice(1);
+  box.appendChild(a);
+  return box;
+}
+let mapTimer;
+function drawMap(rows) {
+  clearTimeout(mapTimer);
+  mapTimer = setTimeout(() => {
+    layer.clearLayers();
+    for (const buy of [1, 0]) {                 // rent on top: it is the smaller set
+      const col = css(buy ? "--buy" : "--rent");
+      for (const r of rows) if (r[C.buy] === buy)
+        L.circleMarker([r[C.lat], r[C.lon]], { radius: 3.2, stroke: false, fillColor: col, fillOpacity: 0.55 })
+          .bindPopup(() => popup(r)).addTo(layer);
+    }
+  }, 120);
+}
+
+// ---------- district range chart ----------
+function districtStats(rows, buy) {
+  const per = Array.from({ length: 23 }, () => []);
+  for (const r of rows) if (r[C.buy] === buy) per[r[C.district] - 1].push(val(r));
+  return per.map((a) => {
+    a.sort((x, y) => x - y);
+    return a.length < 5 ? { n: a.length } : { n: a.length, p10: q(a, .1), p25: q(a, .25), p50: q(a, .5), p75: q(a, .75), p90: q(a, .9) };
+  });
+}
+function districtChart(host, st, buy) {
+  const c = card(host, `${NAME[buy]} · ${unit(buy)}`);
+  const W = 560, rowH = 22, top = 20, left = 150, right = 54, H = top + 23 * rowH + 4;
+  const svg = svgIn(c, W, H);
+  const ok = st.filter((s) => s.p90 != null);
+  if (!ok.length) { svg.appendChild(el("text", { x: 10, y: 20 }, "No data for this filter")); return; }
+  const tk = ticks(Math.max(...ok.map((s) => s.p90)));
+  const max = tk[tk.length - 1] || 1;
+  const x = (v) => left + (v / max) * (W - left - right);
+  for (const t of tk) {
+    svg.appendChild(el("line", { class: "grid", x1: x(t), x2: x(t), y1: top - 4, y2: H - 4 }));
+    svg.appendChild(el("text", { x: x(t), y: 11, "text-anchor": "middle" }, short(t)));
+  }
+  st.forEach((s, i) => {
+    const y = top + i * rowH, cy = y + rowH / 2;
+    svg.appendChild(el("text", { x: left - 8, y: cy + 4, "text-anchor": "end" }, `${i + 1}. ${D.districts[i]}`));
+    if (s.p90 != null) {
+      svg.appendChild(el("line", { x1: x(s.p10), x2: x(s.p90), y1: cy, y2: cy, stroke: COLOR[buy], "stroke-width": 2, opacity: .55 }));
+      svg.appendChild(el("rect", { x: x(s.p25), y: cy - 5, width: Math.max(2, x(s.p75) - x(s.p25)), height: 10, rx: 3, fill: COLOR[buy] }));
+      svg.appendChild(el("line", { x1: x(s.p50), x2: x(s.p50), y1: cy - 7, y2: cy + 7, stroke: "var(--text)", "stroke-width": 2 }));
+      svg.appendChild(el("text", { class: "v", x: W - right + 6, y: cy + 4 }, short(s.p50)));
+    } else {
+      svg.appendChild(el("text", { x: left + 4, y: cy + 4 }, `n = ${s.n} (too few)`));
+    }
+    const hit = el("rect", { class: "hit", x: 0, y, width: W, height: rowH, tabindex: 0 });
+    attachTip(hit, () => s.p90 == null ? T(`${i + 1}. ${D.districts[i]}`, `${s.n} flats (too few)`) :
+      T(`${i + 1}. ${D.districts[i]} · ${fmt(s.n)} flats`, `median ${fmt(s.p50)}`, `middle 50 %: ${fmt(s.p25)} – ${fmt(s.p75)}`, `10–90 %: ${fmt(s.p10)} – ${fmt(s.p90)}`, unit(buy)));
+    svg.appendChild(hit);
+  });
+}
+function districtTable(sr, sb) {
+  const t = h("table"), head = h("tr");
+  ["District", "Rent n", "Rent median", "Buy n", "Buy median"].forEach((x) => head.appendChild(h("th", {}, x)));
+  t.appendChild(head);
+  D.districts.forEach((d, i) => {
+    const tr = h("tr");
+    [`${i + 1}. ${d}`, sr[i].n, sr[i].p50 != null ? fmt(sr[i].p50) : "–", sb[i].n, sb[i].p50 != null ? fmt(sb[i].p50) : "–"]
+      .forEach((x) => tr.appendChild(h("td", {}, String(x))));
+    t.appendChild(tr);
+  });
+  $("distTable").replaceChildren(t);
+}
+
+// ---------- histogram ----------
+function histogram(host, rows, buy) {
+  const c = card(host, `${NAME[buy]} · ${unit(buy)}`);
+  const v = rows.filter((r) => r[C.buy] === buy).map(val).sort((a, b) => a - b);
+  const W = 560, H = 190, l = 40, r = 10, t = 14, b = 28;
+  const svg = svgIn(c, W, H);
+  if (v.length < 5) { svg.appendChild(el("text", { x: 10, y: 20 }, "No data for this filter")); return; }
+  const lo = q(v, .01), hi = q(v, .99), nb = 30, step = (hi - lo) / nb || 1, bins = new Array(nb).fill(0);
+  for (const x of v) if (x >= lo && x <= hi) bins[Math.min(nb - 1, Math.floor((x - lo) / step))]++;
+  const ymax = Math.max(...bins), tk = ticks(ymax), top = tk[tk.length - 1];
+  const X = (i) => l + (i / nb) * (W - l - r), Y = (n) => H - b - (n / top) * (H - b - t);
+  for (const g of tk) {
+    svg.appendChild(el("line", { class: "grid", x1: l, x2: W - r, y1: Y(g), y2: Y(g) }));
+    svg.appendChild(el("text", { x: l - 6, y: Y(g) + 4, "text-anchor": "end" }, short(g)));
+  }
+  const bw = (W - l - r) / nb;
+  bins.forEach((n, i) => {
+    const rect = el("rect", { x: X(i) + 1, y: Y(n), width: Math.max(1, bw - 2), height: Math.max(0, H - b - Y(n)), rx: 2, fill: COLOR[buy], tabindex: 0 });
+    attachTip(rect, () => T(`${fmt(lo + i * step)} – ${fmt(lo + (i + 1) * step)}`, `${fmt(n)} flats`, unit(buy)));
+    svg.appendChild(rect);
+  });
+  for (const f of [0, .25, .5, .75, 1]) svg.appendChild(el("text", { x: l + f * (W - l - r), y: H - 10, "text-anchor": "middle" }, short(lo + f * (hi - lo))));
+  const m = q(v, .5), mx = l + ((m - lo) / (hi - lo)) * (W - l - r);
+  svg.appendChild(el("line", { x1: mx, x2: mx, y1: t - 4, y2: H - b, stroke: "var(--text)", "stroke-width": 1.5, "stroke-dasharray": "4 3" }));
+  svg.appendChild(el("text", { class: "v", x: Math.min(mx + 5, W - 90), y: t + 6 }, `median ${fmt(m)}`));
+}
+
+// ---------- rooms × size heatmap ----------
+const SIZES = [[0, 40, "< 40"], [40, 60, "40–60"], [60, 80, "60–80"], [80, 100, "80–100"], [100, 150, "100–150"], [150, 1e9, "150+"]];
+function heat(host, rows, buy) {
+  const c = card(host, `${NAME[buy]} · median ${unit(buy)}`);
+  const cell = {};
+  for (const r of rows) if (r[C.buy] === buy) {
+    const rb = roomBucket(r[C.rooms]); if (!rb) continue;
+    const si = SIZES.findIndex((s) => r[C.area] >= s[0] && r[C.area] < s[1]);
+    (cell[rb + "," + si] ||= []).push(val(r));
+  }
+  const med = {}, vals = [];
+  for (const k in cell) if (cell[k].length >= 5) { cell[k].sort((a, b) => a - b); med[k] = q(cell[k], .5); vals.push(med[k]); }
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const t = h("table", { class: "heat" }), head = h("tr");
+  head.appendChild(h("th", {}, "rooms \\ m²"));
+  SIZES.forEach((s) => head.appendChild(h("th", {}, s[2])));
+  t.appendChild(head);
+  for (let rb = 1; rb <= 4; rb++) {
+    const tr = h("tr");
+    tr.appendChild(h("th", {}, rb === 4 ? "4+" : String(rb)));
+    SIZES.forEach((s, si) => {
+      const k = rb + "," + si, td = h("td", {}, k in med ? short(med[k]) : "");
+      if (k in med) {
+        const tt = hi > lo ? (med[k] - lo) / (hi - lo) : 0.5, pct = 12 + 70 * tt;
+        td.style.background = `color-mix(in srgb, ${COLOR[buy]} ${pct}%, var(--surface))`;
+        td.style.color = pct > 52 ? "#fff" : "var(--text)";
+        td.tabIndex = 0;
+        attachTip(td, () => T(`${rb === 4 ? "4+" : rb} rooms · ${s[2]} m²`, `median ${fmt(med[k])}`, `${fmt(cell[k].length)} flats`, unit(buy)));
+      }
+      tr.appendChild(td);
+    });
+    t.appendChild(tr);
+  }
+  c.appendChild(t);
+}
+
+// ---------- generic bar chart (counts) ----------
+function bars(host, title, labels, counts, buy, labelEvery = 1) {
+  const c = card(host, title), W = 400, H = 160, l = 36, r = 6, t = 10, b = 24, n = labels.length;
+  const svg = svgIn(c, W, H), mx = Math.max(1, ...counts), tk = ticks(mx), top = tk[tk.length - 1];
+  const Y = (v) => H - b - (v / top) * (H - b - t), bw = (W - l - r) / n;
+  for (const g of tk) {
+    svg.appendChild(el("line", { class: "grid", x1: l, x2: W - r, y1: Y(g), y2: Y(g) }));
+    svg.appendChild(el("text", { x: l - 5, y: Y(g) + 4, "text-anchor": "end" }, short(g)));
+  }
+  counts.forEach((v, i) => {
+    const rect = el("rect", { x: l + i * bw + 1, y: Y(v), width: Math.max(1, bw - 2), height: H - b - Y(v), rx: 2, fill: COLOR[buy], tabindex: 0 });
+    attachTip(rect, () => T(labels[i], `${fmt(v)} flats`));
+    svg.appendChild(rect);
+    if (i % labelEvery === 0) svg.appendChild(el("text", { x: l + i * bw + bw / 2, y: H - 8, "text-anchor": "middle" }, labels[i]));
+  });
+}
+function timing(rows) {
+  const host = $("timing"); host.replaceChildren();
+  const days = [...new Set(ROWS.map((r) => r[C.day]))].sort();
+  const last = days[days.length - 1], end = new Date(last + "T12:00:00Z"), win = [];
+  for (let i = 29; i >= 0; i--) win.push(new Date(end - i * 864e5).toISOString().slice(0, 10));
+  for (const buy of [0, 1]) {
+    const mine = rows.filter((r) => r[C.buy] === buy), cnt = Object.create(null);
+    mine.forEach((r) => (cnt[r[C.day]] = (cnt[r[C.day]] || 0) + 1));
+    bars(host, `${NAME[buy]} · by publication day (last 30 days)`, win.map((d) => d.slice(5)), win.map((d) => cnt[d] || 0), buy, 5);
+    const dw = new Array(7).fill(0), hr = new Array(24).fill(0);
+    mine.forEach((r) => { dw[r[C.dow]]++; hr[r[C.hour]]++; });
+    bars(host, `${NAME[buy]} · by weekday`, DOW, dw, buy);
+    bars(host, `${NAME[buy]} · by hour of day (Vienna time)`, hr.map((_, i) => String(i)), hr, buy, 3);
+  }
+  const old = ROWS.filter((r) => r[C.day] < win[0]).length;
+  $("timeNote").textContent = `Dates are the latest publish/renewal date of each live ad. Sites renew ads, so ${fmt(ROWS.length - old)} of ${fmt(ROWS.length)} flats show a date in the last 30 days: this reveals weekday and hour rhythm, not yearly seasonality. Re-run the fetch regularly (first-seen dates are stored) to build a real seasonal history.`;
+}
+
+// ---------- sellers ----------
+function sellers(rows) {
+  const host = $("sellers"); host.replaceChildren();
+  const c = card(host, "Private vs company"), W = 480, H = 110, svg = svgIn(c, W, H);
+  [0, 1].forEach((buy, i) => {
+    const m = rows.filter((r) => r[C.buy] === buy), p = m.filter((r) => !r[C.company]).length, y = 12 + i * 50, bw = W - 150;
+    svg.appendChild(el("text", { x: 0, y: y + 17 }, NAME[buy]));
+    svg.appendChild(el("rect", { x: 60, y, width: bw, height: 24, rx: 4, fill: "var(--surface-2)" }));
+    const share = m.length ? p / m.length : 0;
+    const seg = el("rect", { x: 60, y, width: Math.max(share * bw, share ? 2 : 0), height: 24, rx: 4, fill: COLOR[buy], tabindex: 0 });
+    attachTip(seg, () => T(`${NAME[buy]}`, `${fmt(p)} private (${fmt1.format(share * 100)} %)`, `${fmt(m.length - p)} company`));
+    svg.appendChild(seg);
+    svg.appendChild(el("text", { class: "v", x: 60 + bw + 8, y: y + 16 }, `${fmt1.format(share * 100)} % private`));
+  });
+  const c2 = card(host, "Top 15 companies by number of flats");
+  const cnt = new Map();
+  for (const r of rows) if (r[C.company] && r[C.seller] >= 0) {
+    const e = cnt.get(r[C.seller]) || [0, 0]; e[r[C.buy]]++; cnt.set(r[C.seller], e);
+  }
+  const top = [...cnt].sort((a, b) => b[1][0] + b[1][1] - a[1][0] - a[1][1]).slice(0, 15);
+  const lg = h("div", { class: "legend" });
+  lg.innerHTML = '<span><i class="sw" style="background:var(--rent)"></i>Rent</span><span><i class="sw" style="background:var(--buy)"></i>Buy</span>';
+  c2.appendChild(lg);
+  const W2 = 560, rowH = 22, left = 210, H2 = top.length * rowH + 4, svg2 = svgIn(c2, W2, H2);
+  const mx = Math.max(1, ...top.map((t) => t[1][0] + t[1][1])), X = (v) => (v / mx) * (W2 - left - 50);
+  top.forEach(([id, [rent, buy]], i) => {
+    const y = i * rowH + 3, nm = D.sellers[id];
+    svg2.appendChild(el("text", { x: left - 8, y: y + 12, "text-anchor": "end" }, nm.length > 30 ? nm.slice(0, 29) + "…" : nm));
+    const wr = X(rent), wb = X(buy);
+    const g = el("g", { tabindex: 0 });
+    if (rent) g.appendChild(el("rect", { x: left, y, width: Math.max(2, wr - (buy ? 1 : 0)), height: 16, rx: 3, fill: "var(--rent)" }));
+    if (buy) g.appendChild(el("rect", { x: left + wr + (rent ? 1 : 0), y, width: Math.max(2, wb - (rent ? 1 : 0)), height: 16, rx: 3, fill: "var(--buy)" }));
+    g.appendChild(el("text", { class: "v", x: left + wr + wb + 6, y: y + 12 }, fmt(rent + buy)));
+    attachTip(g, () => T(nm, `${fmt(rent)} rent`, `${fmt(buy)} buy`));
+    svg2.appendChild(g);
+  });
+  if (!top.length) svg2.appendChild(el("text", { x: 10, y: 16 }, "No company data for this filter"));
+}
+
+// ---------- render ----------
+function render() {
+  const rows = filtered(), base = filtered(true);
+  $("count").textContent = `${fmt(rows.length)} flats`;
+  drawMap(rows);
+  const dh = $("districts"); dh.replaceChildren();
+  const sr = districtStats(rows, 0), sb = districtStats(rows, 1);
+  if (S.tenure[0]) districtChart(dh, sr, 0);
+  if (S.tenure[1]) districtChart(dh, sb, 1);
+  districtTable(sr, sb);
+  const hh = $("hists"); hh.replaceChildren();
+  for (const b of [0, 1]) if (S.tenure[b]) histogram(hh, rows, b);
+  const ht = $("heats"); ht.replaceChildren();
+  for (const b of [0, 1]) if (S.tenure[b]) heat(ht, base, b);
+  timing(rows);
+  sellers(rows);
+}
+
+// ---------- boot ----------
+function bindFilters() {
+  const rerender = () => render();
+  for (const [id, b] of [["f-rent", 0], ["f-buy", 1]]) $(id).onclick = (e) => {
+    S.tenure[b] = !S.tenure[b]; e.currentTarget.setAttribute("aria-pressed", S.tenure[b]); rerender();
+  };
+  for (const n of [1, 2, 3, 4]) {
+    const b = h("button", { class: "chip", "aria-pressed": "false" }, n === 4 ? "4+" : String(n));
+    b.onclick = () => { S.rooms.has(n) ? S.rooms.delete(n) : S.rooms.add(n); b.setAttribute("aria-pressed", S.rooms.has(n)); rerender(); };
+    $("f-rooms").appendChild(b);
+  }
+  $("f-min").oninput = (e) => { S.min = e.target.value === "" ? null : +e.target.value; rerender(); };
+  $("f-max").oninput = (e) => { S.max = e.target.value === "" ? null : +e.target.value; rerender(); };
+  $("f-seller").onchange = (e) => { S.seller = e.target.value; rerender(); };
+  $("f-metric").onchange = (e) => { S.metric = e.target.value; rerender(); };
+}
+
+fetch("data.json").then((r) => r.json()).then((d) => {
+  D = d; ROWS = d.rows;
+  const ap = ROWS.filter((r) => r[C.approx]).length;
+  $("sub").textContent = `${fmt(ROWS.length)} unique flats in Vienna from willhaben.at and immobilien.derstandard.at · data of ${d.generated}`;
+  $("approxNote").textContent = `${fmt(ap)} flats without exact coordinates are placed near their district centre.`;
+  $("foot").textContent = "Source: public listing pages of willhaben.at and immobilien.derstandard.at, fetched on the date above. The same flat on both sites (same area, rooms, price, postcode and seller or title) is counted once. Prices are as advertised (rent = monthly gross as shown by the site), not transaction prices. Outliers (area under 12 m² or over 600 m², implausible €/m²) are removed.";
+  initMap(); bindFilters(); render();
+}).catch((e) => { $("sub").textContent = "Could not load data.json: " + e; });
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+__pycache__/
+fetch.log
+vienna_clean.csv
+scripts/
+debug_page1.html
+.vscode/
+.claude/
